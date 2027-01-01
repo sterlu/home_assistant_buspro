@@ -123,7 +123,7 @@ class Light(Device):
             except asyncio.CancelledError:
                 pass
 
-        self._ack_task = asyncio.ensure_future(_watch(), loop=self._buspro.loop)
+        self._ack_task = self._buspro.create_task(_watch())
 
     def _set_previous_brightness(self, brightness):
         if self.supports_brightness and brightness > 0:
@@ -138,4 +138,4 @@ class Light(Device):
             scc.subnet_id, scc.device_id = self._device_address
             await scc.send()
 
-        asyncio.ensure_future(read_current_status_of_channels(), loop=self._buspro.loop)
+        self._buspro.create_task(read_current_status_of_channels())

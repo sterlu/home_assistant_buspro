@@ -1,17 +1,24 @@
-import traceback
+import logging
 from struct import *
 
-from .enums import DeviceType
+from .enums import DeviceType, OperateCode
 from .generics import Generics
 from ..core.telegram import Telegram
 from ..devices.control import *
+
+_LOGGER = logging.getLogger(__name__)
+
+# 16 header bytes, the length byte, 8 bytes up to the target device id and a 2-byte CRC.
+MIN_PACKET_LENGTH = 27
 
 
 class TelegramHelper:
 
     def build_telegram_from_udp_data(self, data, address):
         if not data:
-            print("build_telegram_from_udp_data: not data")
+            return None
+        if len(data) < MIN_PACKET_LENGTH:
+            _LOGGER.debug("Ignoring too short packet (%d bytes) from %s", len(data), address)
             return None
 
         try:
@@ -42,6 +49,7 @@ class TelegramHelper:
             telegram.udp_data = data
             telegram.source_address = (source_subnet_id, source_device_id)
             telegram.operate_code = generics.get_enum_value(OperateCode, operate_code_hex)
+            telegram.operate_code_hex = operate_code_hex.hex()
             telegram.target_address = (target_subnet_id, target_device_id)
             telegram.udp_address = address
             telegram.payload = generics.hex_to_integer_list(content)
@@ -49,12 +57,12 @@ class TelegramHelper:
 
             crc_check_pass = self._check_crc(telegram)
             if not crc_check_pass:
-                print("crc check failed")
+                _LOGGER.debug("CRC check failed for packet from %s", address)
                 return None
-
             return telegram
-        except Exception as e:
-            print("error building telegram: {}".format(traceback.format_exc()))
+
+        except Exception:
+            _LOGGER.exception("Error building telegram from packet from %s", address)
             return None
 
     @staticmethod
@@ -111,7 +119,10 @@ class TelegramHelper:
         #    send_buf.append(0)
         #    # send_buf.append(b'\x00\x00')
 
-        operate_code_hex = telegram.operate_code.value
+        operate_code_hex = telegram.operate_code
+        if isinstance(operate_code_hex, OperateCode):
+            operate_code_hex = operate_code_hex.value
+        # Otherwise it is already raw bytes, from the send_message service.
         send_buf.append(operate_code_hex[0])
         send_buf.append(operate_code_hex[1])
 

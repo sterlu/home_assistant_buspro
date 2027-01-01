@@ -46,6 +46,7 @@ class Buspro:
         # telegram dispatches in O(matching) instead of scanning every
         # registered entity callback (~300 on this installation).
         self._telegram_received_cbs_by_addr = {}
+        self._tasks = set()
 
         self.gateway_address_send_receive = gateway_address_send_receive
 
@@ -78,17 +79,43 @@ class Buspro:
         # await self.network_interface.send_message(b'\0x01')
 
     async def stop(self):
+        for task in list(self._tasks):
+            task.cancel()
+        self._tasks.clear()
         await self._stop_network_interface()
         self.started = False
 
+    def create_task(self, coro):
+        """Run a coroutine in the background.
+
+        The event loop only keeps weak references to tasks, so hold on to them
+        here or they can be garbage collected before they finish.
+        """
+        task = self.loop.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._task_done)
+        return task
+
+    def _task_done(self, task):
+        self._tasks.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            self.logger.warning("Background task failed: %r", task.exception())
+
     def _callback_all_messages(self, telegram):
+        # None means the packet was invalid (too short or a bad checksum).
+        if telegram is None:
+            return
+
         # Telegram.__str__ JSON-encodes the whole packet; only pay that cost
         # when the buspro.telegram logger is actually at debug level.
         if self.telegram_logger.isEnabledFor(logging.DEBUG):
             self.telegram_logger.debug(telegram)
 
         if self.callback_all_messages is not None:
-            self.callback_all_messages(telegram)
+            try:
+                self.callback_all_messages(telegram)
+            except Exception:
+                self.logger.exception("Error in all-messages callback")
 
         if telegram.operate_code is OperateCode.TIME_IF_FROM_LOGIC_OR_SECURITY:
             return
@@ -96,12 +123,17 @@ class Buspro:
         # Sender callback kun for oppgitt kanal
         addresses = {self._addr_key(telegram.target_address), self._addr_key(telegram.source_address)}
         for address in addresses:
-            for telegram_received_cb in self._telegram_received_cbs_by_addr.get(address, ()):
+            # Iterate over a copy: a callback may unregister itself while running.
+            for telegram_received_cb in tuple(self._telegram_received_cbs_by_addr.get(address, ())):
                 postfix = telegram_received_cb['postfix']
-                if postfix is not None:
-                    telegram_received_cb['callback'](telegram, postfix)
-                else:
-                    telegram_received_cb['callback'](telegram)
+                try:
+                    if postfix is not None:
+                        telegram_received_cb['callback'](telegram, postfix)
+                    else:
+                        telegram_received_cb['callback'](telegram)
+                except Exception:
+                    # One failing entity must not keep the telegram from the others.
+                    self.logger.exception("Error handling telegram %s", telegram)
 
     @staticmethod
     def _addr_key(device_address):
@@ -128,6 +160,8 @@ class Buspro:
             'callback': telegram_received_cb,
             'device_address': device_address,
             'postfix': postfix}
+        if entry not in self._telegram_received_cbs:
+            return
         self._telegram_received_cbs.remove(entry)
         key = self._addr_key(device_address)
         bucket = self._telegram_received_cbs_by_addr.get(key)

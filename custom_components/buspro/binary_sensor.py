@@ -11,6 +11,7 @@ import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
 from homeassistant.components.binary_sensor import (
     PLATFORM_SCHEMA, 
+    BinarySensorDeviceClass,
     BinarySensorEntity,
 )
 from homeassistant.const import (
@@ -22,6 +23,7 @@ from homeassistant.const import (
     CONF_SCAN_INTERVAL,
 )
 from homeassistant.core import callback
+from homeassistant.helpers.event import async_track_time_interval
 
 from datetime import timedelta
 from ..buspro import DATA_BUSPRO
@@ -63,6 +65,17 @@ PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend({
 })
 
 
+def _parse_device_class(value, name):
+    """Return a valid device class or None. The default "None" means it was not set."""
+    if value.lower() == "none":
+        return None
+    try:
+        return BinarySensorDeviceClass(value)
+    except ValueError:
+        _LOGGER.warning("Ignoring unknown device class '%s' for binary sensor '%s'", value, name)
+        return None
+
+
 # noinspection PyUnusedLocal
 async def async_setup_platform(hass, config, async_add_entites, discovery_info=None):
     """Set up Buspro switch devices."""
@@ -71,12 +84,13 @@ async def async_setup_platform(hass, config, async_add_entites, discovery_info=N
 
     hdl = hass.data[DATA_BUSPRO].hdl
     devices = []
+    used_identifiers = set()
 
     for device_config in config[CONF_DEVICES]:
         address = device_config[CONF_ADDRESS]
         name = device_config[CONF_NAME]
         sensor_type = device_config[CONF_TYPE]
-        device_class = device_config[CONF_DEVICE_CLASS]
+        device_class = _parse_device_class(device_config[CONF_DEVICE_CLASS], name)
         device = device_config[CONF_DEVICE]
         if sensor_type == CONF_DRY_CONTACT and (device is None or device == "None"):
             device = "dry_contact"
@@ -89,9 +103,6 @@ async def async_setup_platform(hass, config, async_add_entites, discovery_info=N
         interval = 0
         if scan_interval is not None:
             interval = int(scan_interval)
-            
-        if interval > 0:
-            SCAN_INTERVAL = timedelta(seconds=interval)
             
         address2 = address.split('.')
         device_address = (int(address2[0]), int(address2[1]))
@@ -116,7 +127,15 @@ async def async_setup_platform(hass, config, async_add_entites, discovery_info=N
         sensor = Sensor(hdl, device_address, universal_switch_number=universal_switch_number,
                         channel_number=channel_number,device=device, switch_number=switch_number, name=name)
 
-        devices.append(BusproBinarySensor(hass, sensor, sensor_type, device_class, interval))
+        # motion, dry_contact_1 and dry_contact_2 on one device share an identifier, and Home
+        # Assistant only accepts the first. That one keeps its id, so existing entities are
+        # unchanged, and the others get the sensor type appended.
+        unique_id = sensor.device_identifier
+        if unique_id in used_identifiers:
+            unique_id = f"{unique_id}-{sensor_type}"
+        used_identifiers.add(sensor.device_identifier)
+
+        devices.append(BusproBinarySensor(hass, sensor, sensor_type, device_class, interval, unique_id))
 
     async_add_entites(devices)
 
@@ -125,15 +144,13 @@ async def async_setup_platform(hass, config, async_add_entites, discovery_info=N
 class BusproBinarySensor(BinarySensorEntity):
     """Representation of a Buspro switch."""
 
-    def __init__(self, hass, device, sensor_type, device_class, scan_interval):
+    def __init__(self, hass, device, sensor_type, device_class, scan_interval, unique_id):
         self._hass = hass
         self._device = device
         self._device_class = device_class
         self._sensor_type = sensor_type
-        
-        self._should_poll = False
-        if scan_interval > 0:
-            self._should_poll = True
+        self._scan_interval = scan_interval
+        self._unique_id = unique_id
 
         self.async_register_callbacks()
 
@@ -148,14 +165,19 @@ class BusproBinarySensor(BinarySensorEntity):
 
         self._device.register_device_updated_cb(after_update_callback)
 
+    async def async_added_to_hass(self):
+        """Poll at the configured interval. Zero means relying on what the device sends by itself."""
+        if self._scan_interval > 0:
+            self.async_on_remove(async_track_time_interval(
+                self.hass, self.async_update, timedelta(seconds=self._scan_interval)))
+
     @property
     def should_poll(self):
-        """No polling needed within Buspro."""
-        return self._should_poll
+        """Home Assistant polls a whole platform at one interval, so polling is handled above."""
+        return False
 
     async def async_update(self, *args):
-        if self._sensor_type == CONF_UNIVERSAL_SWITCH or self._sensor_type == CONF_MOTION:
-            await self._device.read_sensor_status()
+        await self._device.read_sensor_status()
 
     @property
     def name(self):
@@ -175,7 +197,7 @@ class BusproBinarySensor(BinarySensorEntity):
     @property
     def unique_id(self):
         """Return the unique id."""
-        return self._device.device_identifier
+        return self._unique_id
 
     @property
     def is_on(self):

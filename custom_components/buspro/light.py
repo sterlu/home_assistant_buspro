@@ -125,7 +125,7 @@ class BusproLight(LightEntity):
         async def after_update_callback(device):
             """Call after device was updated."""
             hardware_is_on = device.is_on
-            hardware_brightness = (device.current_brightness / 100 * 255) if device.current_brightness is not None else 0
+            hardware_brightness = round(device.current_brightness / 100 * 255) if device.current_brightness is not None else 0
             _LOGGER.debug(f"DEBUG_BUSPRO_LIGHT_CB: {self.name} callback: hardware_is_on={hardware_is_on}, hardware_brightness={hardware_brightness}, current_debounced={self._debounced_is_on}")
             
             # Initialize debounced state on first read - write state once
@@ -214,6 +214,9 @@ class BusproLight(LightEntity):
     @property
     def brightness(self):
         """Return the brightness of the light."""
+        if not self._dimmable:
+            return None
+
         # 1. OPTIMISTIC MODE: Return fake brightness if pending
         if self._optimistic_brightness is not None:
             if time.time() > self._optimistic_timeout:
@@ -228,8 +231,7 @@ class BusproLight(LightEntity):
         # Standard Logic
         if self._device.current_brightness is None:
             return 0
-        brightness = self._device.current_brightness / 100 * 255
-        return brightness
+        return round(self._device.current_brightness / 100 * 255)
 
     @property
     def is_on(self):
@@ -249,12 +251,17 @@ class BusproLight(LightEntity):
 
     async def async_turn_on(self, **kwargs):
         """Instruct the light to turn on."""
-        target_ha_brightness = kwargs.get(ATTR_BRIGHTNESS, 255)
-        hdl_brightness = int(target_ha_brightness / 255 * 100)
-
-        if not self.is_on and self._device.previous_brightness is not None and hdl_brightness == 100:
+        if not self._dimmable:
+            hdl_brightness = 100
+        elif ATTR_BRIGHTNESS in kwargs:
+            # Never round a requested brightness down to 0, which would turn the light off.
+            hdl_brightness = max(1, round(kwargs[ATTR_BRIGHTNESS] / 255 * 100))
+        elif not self.is_on and self._device.previous_brightness is not None:
+            # Plain "turn on": go back to the level the light had before it was turned off.
             hdl_brightness = self._device.previous_brightness
-            target_ha_brightness = int(hdl_brightness / 100 * 255)
+        else:
+            hdl_brightness = 100
+        target_ha_brightness = round(hdl_brightness / 100 * 255)
 
         # Cancel any pending debounce task instantly
         if self._debounce_task is not None:

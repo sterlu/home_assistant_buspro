@@ -35,6 +35,9 @@ class _Control:
 
         elif type(control) == _GenericControl:
             operate_code = control.operate_code
+            if not isinstance(operate_code, OperateCode):
+                # The send_message service gives a list such as [4, 78], which send() cannot look up.
+                operate_code = bytes(operate_code)
             payload = control.payload
 
         elif type(control) == _UniversalSwitch:

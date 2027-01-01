@@ -24,6 +24,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import callback
 from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.event import async_track_time_interval
 
 from ..buspro import DATA_BUSPRO
 
@@ -33,7 +34,6 @@ DEFAULT_CONF_SCAN_INTERVAL = 0
 DEFAULT_CONF_OFFSET = 0
 CONF_DEVICE = "device"
 CONF_OFFSET = "offset"
-SCAN_INTERVAL = timedelta(minutes=2)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,6 +60,16 @@ PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend({
 })
 
 
+def _parse_offset(value):
+    """Parse the offset. Whole numbers stay int so that states look as before."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        _LOGGER.warning("Ignoring invalid sensor offset '%s'", value)
+        return 0
+    return int(number) if number.is_integer() else number
+
+
 # noinspection PyUnusedLocal
 async def async_setup_platform(hass, config, async_add_entites, discovery_info=None):
     """Set up Buspro switch devices."""
@@ -74,7 +84,7 @@ async def async_setup_platform(hass, config, async_add_entites, discovery_info=N
         name = device_config[CONF_NAME]
         sensor_type = device_config[CONF_TYPE]
         device = device_config[CONF_DEVICE]
-        offset = device_config[CONF_OFFSET]
+        offset = _parse_offset(device_config[CONF_OFFSET])
         
         scan_interval = device_config[CONF_SCAN_INTERVAL]
         interval = 0
@@ -108,10 +118,7 @@ class BusproSensor(Entity):
         self._offset = offset
         self._temperature = None
         self._brightness = None
-
-        self._should_poll = False
-        if scan_interval > 0:
-            self._should_poll = True
+        self._scan_interval = scan_interval
 
     @callback
     def async_register_callbacks(self):
@@ -127,10 +134,16 @@ class BusproSensor(Entity):
 
         self._device.register_device_updated_cb(after_update_callback)
 
+    async def async_added_to_hass(self):
+        """Poll at the configured interval. Zero means relying on what the device sends by itself."""
+        if self._scan_interval > 0:
+            self.async_on_remove(async_track_time_interval(
+                self.hass, self.async_update, timedelta(seconds=self._scan_interval)))
+
     @property
     def should_poll(self):
-        """No polling needed within Buspro unless explicitly set."""
-        return self._should_poll
+        """Home Assistant polls a whole platform at one interval, so polling is handled above."""
+        return False
 
     async def async_update(self, *args):
         await self._device.read_sensor_status()
@@ -165,11 +178,7 @@ class BusproSensor(Entity):
         if self._temperature is None:
             return None
 
-        temperature = self._temperature
-        if self._offset is not None and temperature != 0:
-            temperature = temperature + int(self._offset)
-
-        return temperature
+        return self._temperature + self._offset
 
     @property
     def device_class(self):

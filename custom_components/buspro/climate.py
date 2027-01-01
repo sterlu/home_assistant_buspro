@@ -22,8 +22,8 @@ from homeassistant.const import (
     CONF_DEVICES,
     CONF_ADDRESS,
     ATTR_TEMPERATURE,
+    UnitOfTemperature,
 )
-#from homeassistant.const import UnitOfTemperature.CELSIUS
 from homeassistant.core import callback
 
 # from homeassistant.helpers.entity import Entity
@@ -216,23 +216,28 @@ class BusproClimate(ClimateEntity):
         return self._hass.data[DATA_BUSPRO].connected
 
     @property
-    def temperature_unit(self):
+    def native_temperature_unit(self):
         """Return the unit of measurement."""
-        return "°C"
+        return UnitOfTemperature.CELSIUS
 
     @property
-    def current_temperature(self):
+    def native_current_temperature(self):
         """Return the current temperature."""
         return self._device.target_temperature
 
     @property
-    def target_temperature(self):
+    def native_target_temperature(self):
         """Return the temperature we try to reach."""
         target_temperature = self._target_temperature
         if target_temperature is None:
             target_temperature = self._device.target_temperature
 
         return target_temperature
+
+    # Home Assistant 2026.11 added the "native_" prefix. Older versions only know these names.
+    temperature_unit = native_temperature_unit
+    current_temperature = native_current_temperature
+    target_temperature = native_target_temperature
 
     @property
     def preset_mode(self) -> Optional[str]:
@@ -394,16 +399,21 @@ class BusproFloorHeating(ClimateEntity):
         return self._hass.data[DATA_BUSPRO].connected
 
     @property
-    def temperature_unit(self):
-        return "°C"
+    def native_temperature_unit(self):
+        return UnitOfTemperature.CELSIUS
 
     @property
-    def current_temperature(self):
+    def native_current_temperature(self):
         return self._device.temperature
 
     @property
-    def target_temperature(self):
+    def native_target_temperature(self):
         return self._device.target_temperature
+
+    # Home Assistant 2026.11 added the "native_" prefix. Older versions only know these names.
+    temperature_unit = native_temperature_unit
+    current_temperature = native_current_temperature
+    target_temperature = native_target_temperature
 
     @property
     def preset_mode(self) -> Optional[str]:

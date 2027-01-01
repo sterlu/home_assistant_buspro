@@ -155,7 +155,8 @@ class BusproModule:
 
         attr_address = call.data.get(SERVICE_BUSPRO_ATTR_ADDRESS)
         attr_switch_number = call.data.get(SERVICE_BUSPRO_ATTR_SWITCH_NUMBER)
-        universal_switch = UniversalSwitch(self.hdl, attr_address, attr_switch_number)
+        # A new object is made per call, so it must not stay registered as a listener.
+        universal_switch = UniversalSwitch(self.hdl, attr_address, attr_switch_number, listen=False)
 
         status = call.data.get(SERVICE_BUSPRO_ATTR_STATUS)
         if status == 1:

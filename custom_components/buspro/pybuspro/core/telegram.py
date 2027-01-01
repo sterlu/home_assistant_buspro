@@ -8,6 +8,7 @@ class Telegram:
         self.udp_address = None
         self.payload = None
         self.operate_code = None
+        self.operate_code_hex = None
         self.source_device_type = DeviceType.PyBusPro
         self.udp_data = None
         self.source_address = None
@@ -22,6 +23,7 @@ class Telegram:
             {"name": "source_device_type", "value": str(self.source_device_type)},
             {"name": "target_address", "value": self.target_address},
             {"name": "operate_code", "value": str(self.operate_code)},
+            {"name": "operate_code_hex", "value": str(self.operate_code_hex)},
             {"name": "payload", "value": self.payload},
             {"name": "udp_address", "value": self.udp_address},
             {"name": "udp_data", "value": str(self.udp_data)},

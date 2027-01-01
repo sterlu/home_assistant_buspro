@@ -86,7 +86,7 @@ class Cover(Device):
                 await asyncio.sleep(5)
             await self.read_status()
 
-        asyncio.ensure_future(read_current_status(), loop=self._buspro.loop)
+        self._buspro.create_task(read_current_status())
 
     def _telegram_received_cb(self, telegram):
         if telegram.operate_code not in (

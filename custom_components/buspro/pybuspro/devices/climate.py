@@ -158,7 +158,7 @@ class Climate(Device):
             rfhs.command=3
             await rfhs.send()
 
-        asyncio.ensure_future(read_current_panel_status(), loop=self._buspro.loop)
+        self._buspro.create_task(read_current_panel_status())
     def _call_read_current_panel_temp(self, run_from_init=False):
 
         async def read_current_panel_temp():
@@ -170,7 +170,7 @@ class Climate(Device):
             rfhs.command=4
             await rfhs.send()
 
-        asyncio.ensure_future(read_current_panel_temp(), loop=self._buspro.loop)
+        self._buspro.create_task(read_current_panel_temp())
     @property
     def unit_of_measurement(self):
         generics = Generics()
@@ -288,7 +288,7 @@ class FloorHeating(Device):
                 await asyncio.sleep(5)
             await self.read_status()
 
-        asyncio.ensure_future(read_current_status(), loop=self._buspro.loop)
+        self._buspro.create_task(read_current_status())
 
     @property
     def is_on(self):

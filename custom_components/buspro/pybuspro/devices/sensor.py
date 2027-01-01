@@ -43,8 +43,9 @@ class Sensor(Device):
             self._sonic = telegram.payload[5]
             self._dry_contact_1_status = telegram.payload[6]
             self._dry_contact_2_status = telegram.payload[7]
-            if success_or_fail == SuccessOrFailure.Success:
-                self._brightness = brightness_high + brightness_low
+            # payload[0] is the raw status byte (0xF8), so compare with the enum's byte value.
+            if success_or_fail == SuccessOrFailure.Success.value[0]:
+                self._brightness = (brightness_high << 8) | brightness_low
             self._call_device_updated()
 
         elif telegram.operate_code == OperateCode.ReadMotionSensorStatusResponse:
@@ -59,7 +60,7 @@ class Sensor(Device):
             self._call_device_updated()
 
         elif telegram.operate_code == OperateCode.BroadcastSensorStatusResponse:
-            if(len(telegram.payload>0)):
+            if len(telegram.payload) > 0:
                 self._current_temperature = telegram.payload[0]
                 brightness_high = telegram.payload[1]
                 brightness_low = telegram.payload[2]
@@ -67,7 +68,7 @@ class Sensor(Device):
                 self._sonic = telegram.payload[4]
                 self._dry_contact_1_status = telegram.payload[5]
                 self._dry_contact_2_status = telegram.payload[6]
-                self._brightness = brightness_high + brightness_low
+                self._brightness = (brightness_high << 8) | brightness_low
                 self._call_device_updated()
 
         elif telegram.operate_code == OperateCode.BroadcastSensorStatusAutoResponse:
@@ -81,7 +82,7 @@ class Sensor(Device):
             self._sonic = telegram.payload[4]
             self._dry_contact_1_status = telegram.payload[5]
             self._dry_contact_2_status = telegram.payload[6]
-            self._brightness = brightness_high + brightness_low
+            self._brightness = (brightness_high << 8) | brightness_low
             self._call_device_updated()
 
         elif telegram.operate_code == OperateCode.ReadFloorHeatingStatusResponse:
@@ -165,8 +166,9 @@ class Sensor(Device):
 
     @property
     def temperature(self):
+        """Return the temperature, or None if no reading has been received yet."""
         if self._current_temperature is None:
-            return 0
+            return None
         if self._device is not None and self._device == "dlp":
             return self._current_temperature
         if self._device is not None and self._device == "12in1":
@@ -177,8 +179,7 @@ class Sensor(Device):
         return self._current_temperature
     @property
     def brightness(self):
-        if self._brightness is None:
-            return 0
+        """Return the illuminance, or None if no reading has been received yet."""
         return self._brightness
 
     @property
@@ -238,4 +239,4 @@ class Sensor(Device):
                 await asyncio.sleep(5)
             await self.read_sensor_status()
 
-        asyncio.ensure_future(read_current_status_of_sensor(), loop=self._buspro.loop)
+        self._buspro.create_task(read_current_status_of_sensor())
