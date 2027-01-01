@@ -11,7 +11,7 @@ The **HDL Buspro** custom integration allows you to control and monitor your HDL
 - **Light Platform**: Dimmable and non-dimmable light controls with symmetric 4.0-second state debouncing and optimistic state synchronization to prevent flickering.
 - **Fan Platform**: Dimmable and non-dimmable fan controls, exposed correctly as Fans in Home Assistant and Google Assistant.
 - **Switch Platform**: Relays and binary switches.
-- **Cover Platform**: Time-based curtain and blind support with position feedback.
+- **Cover Platform**: Curtain and blind support, with optional time-based positioning.
 - **Climate Platform**:
   - **AC Control**: Control Air Conditioning units via DLP panel commands.
   - **Floor Heating**: Modern support for HDL Floor Heating modules (e.g., `HDL-MFH06.432`) utilizing both legacy and float-based protocols.
@@ -84,8 +84,14 @@ cover:
       1.21.1:
         name: "Living Room Curtains"
         opening_time: 20
+      1.21.2:
+        name: "Living Room Shutters"
+        adjustable: false
 ```
-* **opening_time** *(int) (Optional)*: The time in seconds it takes to completely open the curtain (used to calculate positioning).
+* **adjustable** *(bool) (Optional, default: true)*:
+  * `true`: the cover can be set to a position. HDL doesn't report positions, so they are estimated from `opening_time`. To set one, the cover first closes fully and then opens part of the way; 0% and 100% are a plain close and open. Movement started outside Home Assistant is not tracked.
+  * `false`: only open, close and stop. Home Assistant shows movement reported by the cover, including from wall buttons, and shows the state as unknown while it is stopped.
+* **opening_time** *(int) (Optional, default: 20)*: The time in seconds it takes to completely open the cover. Only used when `adjustable` is true.
 
 ---
 

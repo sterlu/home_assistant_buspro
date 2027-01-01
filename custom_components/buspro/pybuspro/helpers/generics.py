@@ -34,3 +34,4 @@ class Generics:
                 return OperateCode(value)
             else:
                 return None
+        return None

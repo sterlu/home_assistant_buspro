@@ -44,10 +44,19 @@ class OnOffStatus(Enum):
     OFF = 0
     ON = 1
 
+# Cover commands and status values as sent on the bus
 class CoverStatus(Enum):
     STOP = 0
-    OPEN = 1
-    CLOSE = 2
+    OPEN = 1  # open or opening
+    CLOSE = 2  # closed or closing
+
+# What we know about a cover. Never sent on the bus.
+class CoverState(Enum):
+    UNKNOWN = "unknown"  # not moving, position not known
+    OPENING = "opening"
+    OPEN = "open"
+    CLOSING = "closing"
+    CLOSED = "closed"
 
 class TemperatureType(Enum):
     Celsius = 0

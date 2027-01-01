@@ -1,258 +1,221 @@
 import asyncio
-import datetime
+import logging
+import time
+
 from .control import _CoverControl, _ReadCoverStatus
 from .device import Device
-from ..helpers.enums import *
-from ..helpers.generics import Generics
-from homeassistant.const import (
-    STATE_CLOSING,
-    STATE_OPENING,
-)
-import logging
+from ..helpers.enums import CoverState, CoverStatus, OperateCode
+
 _LOGGER = logging.getLogger(__name__)
 
-class Cover(Device):
-    def __init__(self, buspro, device_address, channel_number, name="", opening_time=20, delay_read_current_state_seconds=0):
-        super().__init__(buspro, device_address, name)
-        # device_address = (subnet_id, device_id, channel_number)
+# An adjustable cover's position is only an estimate, so opening and closing
+# settle just short of the ends. That keeps both directions usable in the UI if
+# the estimate has drifted from the real position.
+FULLY_OPEN = 99
+FULLY_CLOSED = 1
 
-        self._buspro = buspro
-        self._device_address = device_address
+_STATE_FROM_STATUS = {
+    CoverStatus.OPEN.value: CoverState.OPENING,
+    CoverStatus.CLOSE.value: CoverState.CLOSING,
+}
+
+
+class Cover(Device):
+    """An open/close/stop cover channel.
+
+    HDL only reports whether a cover is moving, never where it is. The state
+    therefore follows the bus while the cover moves (including moves started
+    from a wall button) and is unknown once it stops.
+    """
+
+    adjustable = False
+
+    def __init__(self, buspro, device_address, channel_number, name=""):
+        super().__init__(buspro, device_address, name)
         self._channel = channel_number
-        #self._status = CoverStatus.CLOSE
-        self._status = CoverStatus.OPEN
-        self._command=None
-        self._requested_position=None
-        self._position=1
-        self._opening_time=opening_time #time it takes to open curtain, set to 20 sec by default
-        self._state_changetime=opening_time
-        self._start_time = None #time at which curtain started to open or close to calculate start_time
-        self._position_task = None # background close->open->stop sequence for set_position
+        self._state = CoverState.UNKNOWN
         self.register_telegram_received_cb(self._telegram_received_cb)
         self._call_read_current_status_of_channels(run_from_init=True)
 
-    def _telegram_received_cb(self, telegram):
-        if telegram.operate_code == OperateCode.CurtainSwitchControlResponse:
-            channel = telegram.payload[0]
-            #status = telegram.payload[1]
-            if channel == self._channel:
-             #   self._status = status
-                self._call_device_updated()
-        elif telegram.operate_code == OperateCode.CurtainSwitchStatusResponse:
-           # if self._channel <= telegram.payload[0]:
-            #    if len(telegram.payload) > 1:
-             #       self._status = telegram.payload[1]
-                self._call_device_updated()
-
-    async def set_stop(self):
-        self._cancel_position_task()
-        await self._set(CoverStatus.STOP)
-
-    async def set_open(self):
-        self._cancel_position_task()
-        await self._set(CoverStatus.OPEN)
-
-    async def set_close(self):
-        self._cancel_position_task()
-        await self._set(CoverStatus.CLOSE)
-
-    def _cancel_position_task(self):
-        if self._position_task is not None and not self._position_task.done():
-            self._position_task.cancel()
-        self._position_task = None
-
-    async def set_position(self,position):
-        # Send the first command and update state optimistically, then run the
-        # long close->open->stop sequence in a background task so the service
-        # call returns immediately (it used to block for 20-40s) and STOP can
-        # abort a sequence that is still running.
-        self._cancel_position_task()
-        self._requested_position=position
-        if self._status == CoverStatus.OPEN:
-            self._status = STATE_CLOSING
-        else:
-            self._status = STATE_OPENING
-        self._command = CoverStatus.CLOSE
-        self._start_time = datetime.datetime.now()
-        self._state_changetime = self._opening_time+((position/100)*self._opening_time) # will take 30 seconds to do 50% for 20s assumed time
-        await self._send_command()#first close the curtain completely to set current state
-        self._call_device_updated()
-        self._position_task = asyncio.ensure_future(
-            self._run_position_sequence(position), loop=self._buspro.loop)
-
-    async def _run_position_sequence(self, position):
-        try:
-            await asyncio.sleep(self._opening_time)# wait till its closed
-            self._command = CoverStatus.OPEN
-            await self._send_command()#then open it
-            await asyncio.sleep((position/100)*self._opening_time)# if 50% position then wait for 15 seconds if opening time is 30
-            self._command = CoverStatus.STOP
-            await self._send_command()#then Stop it
-            if self._status == STATE_OPENING:
-                self._status = CoverStatus.CLOSE
-            else:
-                self._status = CoverStatus.OPEN
-            self._state_changetime=self._opening_time#reset for further use
-            self._position=position#saves current position
-            self._call_device_updated()
-        except asyncio.CancelledError:
-            # STOP/OPEN/CLOSE interrupted the sequence; their handlers own the
-            # state from here.
-            pass
-        except Exception:
-            # Background task: nothing awaits it, so log instead of losing the
-            # error, and leave a settled status rather than a stuck OPENING/CLOSING.
-            _LOGGER.exception("Cover %s: position sequence failed", self._device_address)
-            self._status = self._command if self._command in (CoverStatus.OPEN, CoverStatus.CLOSE) else CoverStatus.STOP
-            self._call_device_updated()
-        finally:
-            # Only clear the reference if it still points at THIS task; a rapid
-            # second set_position may already have replaced it, and clobbering
-            # the new task would orphan a sequence that STOP could not cancel.
-            if self._position_task is asyncio.current_task():
-                self._position_task = None
-
-
-
-    async def read_status(self):
-        rfhs = _ReadCoverStatus(self._buspro)
-        rfhs.subnet_id, rfhs.device_id = self._device_address
-        rfhs.channel_number=self._channel
-        await rfhs.send()
-    
-    def _call_read_current_status_of_channels(self, run_from_init=False):
-
-        async def read_current_status_of_channels():
-            if run_from_init:
-                await asyncio.sleep(5)
-
-            rfhs = _ReadCoverStatus(self._buspro)
-            rfhs.subnet_id, rfhs.device_id = self._device_address
-            rfhs.channel_number=self._channel
-            await rfhs.send()
-
-        asyncio.ensure_future(read_current_status_of_channels(), loop=self._buspro.loop)
-
-    @property
-    def is_closed(self):
-        #return None
-        #return True
-        if self._status == CoverStatus.CLOSE and self._command == CoverStatus.CLOSE:
-            return True
-        else:
-           return False
-
-    @property
-    def is_closing(self):
-        if self._status == STATE_CLOSING:
-            return True
-        else:
-           return False
-
-    @property
-    def is_opening(self):
-        if self._status == STATE_OPENING:
-            return True
-        else:
-           return False
-
-    @property
-    def current_cover_position(self):
-        currentposition=None
-        if self._status == STATE_OPENING:
-            if self._position:
-                currentposition=self._position
-            else:
-                currentposition=1
-            elapsed_time = (datetime.datetime.now() - self._start_time).total_seconds()
-            _LOGGER.debug("Curtain Opening '{}' elapsed time is {} current position is {} time to change position i {}".format(self._device_address, elapsed_time,
-                                                                                        currentposition, self._state_changetime))
-            if elapsed_time < self._state_changetime:
-                difference=self._requested_position-currentposition
-                difference_completed=elapsed_time / self._state_changetime
-                self._position=int(currentposition+(difference*difference_completed))
-                _LOGGER.debug("Curtain Opening '{}' difference of change is {} completed diff % is {} and current position is {}".format(self._device_address, difference,
-                                                                                        difference_completed, self._position))
-                return self._position
-            self._position=99 #to keep it openable if position was out of sync
-            return self._position
-        elif self._status == STATE_CLOSING:
-            if self._position:
-                currentposition=self._position
-            else:
-                currentposition=99
-            elapsed_time = (datetime.datetime.now() - self._start_time).total_seconds()
-            if elapsed_time < self._state_changetime:
-                difference=currentposition-self._requested_position
-                difference_completed=elapsed_time / self._state_changetime
-                self._position=int(currentposition-(difference*difference_completed))
-                #self._position=int(100 - (elapsed_time / self._state_changetime) * 100)
-                return self._position
-            self._position =1
-            return 1
-        elif self._status == CoverStatus.OPEN:
-            if self._position:
-                return self._position
-            return 99
-        elif self._status == CoverStatus.CLOSE:
-            if self._position:
-                return self._position
-            return 1
-        else:
-            return None
     @property
     def device_identifier(self):
         return f"{self._device_address}-{self._channel}"
 
-    async def _set(self, status):
-        if status in [CoverStatus.OPEN, CoverStatus.CLOSE]:
-            self._start_time = datetime.datetime.now()
-            if status == CoverStatus.CLOSE:
-                self._requested_position=1
-            else:
-                self._requested_position=99
-            # Determine intermediate status
-            intermediate_status = STATE_OPENING if status == CoverStatus.OPEN else STATE_CLOSING
-            if self._position: #if current position is known
-                if status == CoverStatus.CLOSE:
-                    self._state_changetime = (self._position/100)*self._opening_time # will take 18 seconds to close from 90% if opening time is 20
-                else:
-                    self._state_changetime = ((100-self._position)/100)*self._opening_time # will take 2 seconds to open from 90% to 100%
-            # Set intermediate status and send command immediately
-            self._command=status #tells buspro to close or open
-            self._status = intermediate_status
-            self._call_device_updated()
-            await self._send_command()
+    @property
+    def is_opening(self):
+        return self._state == CoverState.OPENING
 
-            # Schedule task to update to final status after 30 seconds
-            asyncio.create_task(self._update_status_after_delay(self._requested_position))
-        else: # incase of stop
-            # For other statuses, set directly and send command
-            self._status = status
-            self._command = status
-            await self._send_command()
+    @property
+    def is_closing(self):
+        return self._state == CoverState.CLOSING
 
-    async def _update_status_after_delay(self, request_position ):
-        await asyncio.sleep(self._state_changetime)  # Wait for 20 seconds
-        if self._command in [CoverStatus.OPEN, CoverStatus.CLOSE]:#STOP has not been pressed meanwhile in 30 sec
-            self._position=request_position
-            self._status = self._command
-            self._call_device_updated()
-        #await self._send_command()
+    @property
+    def is_closed(self):
+        """Return whether the cover is closed, or None if that is unknown."""
+        if self._state == CoverState.UNKNOWN:
+            return None
+        return self._state == CoverState.CLOSED
 
-    async def _send_command(self):
-        scc = _CoverControl(self._buspro)
-        scc.subnet_id, scc.device_id = self._device_address
-        scc.channel_number = self._channel
-        scc.channel_status = self._command
-        await scc.send()
+    @property
+    def current_cover_position(self):
+        """Return the position in percent, or None if that is unknown."""
+        return None
 
-    
-    #async def _set(self, status):
-    #    self._status = status
+    async def set_open(self):
+        self._set_state(CoverState.OPENING)
+        await self._send_command(CoverStatus.OPEN)
 
-    #    scc = _CoverControl(self._buspro)
-    #    scc.subnet_id, scc.device_id = self._device_address
-    #    scc.channel_number = self._channel
-    #    scc.channel_status = self._status
-    #    await scc.send()
+    async def set_close(self):
+        self._set_state(CoverState.CLOSING)
+        await self._send_command(CoverStatus.CLOSE)
+
+    async def set_stop(self):
+        self._set_state(CoverState.UNKNOWN)
+        await self._send_command(CoverStatus.STOP)
+
+    async def read_status(self):
+        rcs = _ReadCoverStatus(self._buspro)
+        rcs.subnet_id, rcs.device_id = self._device_address
+        rcs.channel_number = self._channel
+        await rcs.send()
+
+    def _call_read_current_status_of_channels(self, run_from_init=False):
+
+        async def read_current_status():
+            if run_from_init:
+                await asyncio.sleep(5)
+            await self.read_status()
+
+        asyncio.ensure_future(read_current_status(), loop=self._buspro.loop)
+
+    def _telegram_received_cb(self, telegram):
+        if telegram.operate_code not in (
+            OperateCode.CurtainSwitchControlResponse,
+            OperateCode.CurtainSwitchStatusResponse,
+        ):
+            return
+        if len(telegram.payload) < 2 or telegram.payload[0] != self._channel:
+            return
+        self._handle_bus_status(telegram.payload[1])
+
+    def _handle_bus_status(self, status):
+        self._set_state(_STATE_FROM_STATUS.get(status, CoverState.UNKNOWN))
+
+    def _set_state(self, state):
+        self._state = state
+        self._call_device_updated()
+
+    async def _send_command(self, status):
+        cc = _CoverControl(self._buspro)
+        cc.subnet_id, cc.device_id = self._device_address
+        cc.channel_number = self._channel
+        cc.channel_status = status
+        await cc.send()
+
+
+class AdjustableCover(Cover):
+    """A cover whose position is estimated from how long it has been moving.
+
+    Only commands sent through this object move the estimate; status reports
+    from the bus do not.
+    """
+
+    adjustable = True
+
+    def __init__(self, buspro, device_address, channel_number, name="", opening_time=20):
+        super().__init__(buspro, device_address, channel_number, name)
+        self._opening_time = opening_time  # seconds for a full open or close
+        self._state = CoverState.OPEN
+        # The estimate moves from _start_position at _start_time to
+        # _target_position, _travel_time seconds later.
+        self._start_position = self._target_position = FULLY_CLOSED
+        self._start_time = time.monotonic()
+        self._travel_time = 0
+        self._task = None  # finishes the current movement in the background
+
+    @property
+    def current_cover_position(self):
+        elapsed = time.monotonic() - self._start_time
+        if elapsed >= self._travel_time:
+            return self._target_position
+        distance = self._target_position - self._start_position
+        return int(self._start_position + distance * elapsed / self._travel_time)
+
+    async def set_open(self):
+        travel_time = (100 - self.current_cover_position) / 100 * self._opening_time
+        self._start_moving(CoverState.OPENING, FULLY_OPEN, travel_time)
+        self._task = asyncio.create_task(self._settle_after(travel_time, CoverState.OPEN))
+        await self._send_command(CoverStatus.OPEN)
+
+    async def set_close(self):
+        travel_time = self.current_cover_position / 100 * self._opening_time
+        self._start_moving(CoverState.CLOSING, FULLY_CLOSED, travel_time)
+        self._task = asyncio.create_task(self._settle_after(travel_time, CoverState.CLOSED))
+        await self._send_command(CoverStatus.CLOSE)
+
+    async def set_stop(self):
+        self._settle(CoverState.OPEN, self.current_cover_position)
+        await self._send_command(CoverStatus.STOP)
+
+    async def set_position(self, position):
+        """Close fully to reach a known position, then open for part of the way.
+
+        This takes up to twice the opening time, so everything after the first
+        command runs in the background, where any other command can cancel it.
+        The two ends need no timing, so they are a plain close or open.
+        """
+        if position <= 0:
+            await self.set_close()
+            return
+        if position >= 100:
+            await self.set_open()
+            return
+
+        open_time = position / 100 * self._opening_time
+        opening = position > self.current_cover_position
+        self._start_moving(
+            CoverState.OPENING if opening else CoverState.CLOSING,
+            position,
+            self._opening_time + open_time,
+        )
+        self._task = asyncio.create_task(self._finish_set_position(position, open_time))
+        await self._send_command(CoverStatus.CLOSE)
+
+    async def _finish_set_position(self, position, open_time):
+        try:
+            await asyncio.sleep(self._opening_time)
+            await self._send_command(CoverStatus.OPEN)
+            await asyncio.sleep(open_time)
+            await self._send_command(CoverStatus.STOP)
+        except Exception:
+            # Nothing awaits this task, so log the error instead of losing it.
+            _LOGGER.exception("Cover %s: setting the position failed", self.device_identifier)
+        self._settle(CoverState.OPEN, position)
+
+    async def _settle_after(self, delay, state):
+        await asyncio.sleep(delay)
+        self._settle(state, self._target_position)
+
+    def _handle_bus_status(self, status):
+        # Refresh the displayed estimate, but don't let the bus change it.
+        self._call_device_updated()
+
+    def _start_moving(self, state, target_position, travel_time):
+        self._cancel_task()
+        self._start_position = self.current_cover_position
+        self._target_position = target_position
+        self._start_time = time.monotonic()
+        self._travel_time = travel_time
+        self._set_state(state)
+
+    def _settle(self, state, position):
+        self._cancel_task()
+        self._target_position = position
+        self._travel_time = 0
+        self._set_state(state)
+
+    def _cancel_task(self):
+        # A task that settles its own movement must not cancel itself.
+        if self._task is not None and self._task is not asyncio.current_task():
+            self._task.cancel()
+        self._task = None
