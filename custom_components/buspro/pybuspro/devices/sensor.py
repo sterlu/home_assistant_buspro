@@ -27,7 +27,7 @@ class Sensor(Device):
         self._dry_contact_1_status = None
         self._dry_contact_2_status = None
         self._universal_switch_status = OnOffStatus.OFF
-        self._channel_status = 0
+        self._channel_status = None
         self._switch_status = 0
 
         self.register_telegram_received_cb(self._telegram_received_cb)
@@ -216,10 +216,12 @@ class Sensor(Device):
 
     @property
     def single_channel_is_on(self):
-        if self._channel_status > 0:
-            return True
-        else:
-            return False
+        return self._channel_status is not None and self._channel_status > 0
+
+    @property
+    def single_channel_is_known(self):
+        """Return whether the channel has reported its status yet."""
+        return self._channel_status is not None
 
     @property
     def switch_status(self):

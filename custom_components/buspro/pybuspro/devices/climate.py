@@ -1,7 +1,23 @@
+"""Climate devices.
+
+HDL has several unrelated ways to control climate. Each class below speaks one:
+
+Climate       AC on a control panel              E3D8-E3DB without a zone
+PanelHeating  heating zones on a control panel   E3D8-E3DB with a zone
+FloorHeating  channels of a heating module       1C5C-1C5F
+DlpHeating    the thermostat of a DLP panel      1944-1947
+
+The three heating classes share one interface: is_on, mode, temperature,
+target_temperature, valve_status, read_status() and control_status().
+"""
 import asyncio
+import math
 import struct
+import time
 
 from .control import (
+    _ControlFloorHeatingStatus,
+    _ReadFloorHeatingStatus,
     _ReadPanelAC,
     _ControlPanelAC,
     _ReadFloorHeatingStatusNew,
@@ -314,3 +330,327 @@ class FloorHeating(Device):
     def device_identifier(self):
         return f"{self._device_address}-{self._channel}"
 
+
+class PanelHeating(Device):
+    """One heating zone of a control panel that handles several zones.
+
+    The panel announces changes made on the panel itself, but not setpoints set
+    by other controllers such as the maintenance app, so it has to be polled too.
+
+    The panel reports its own temperature for every zone. Pass the address and
+    channel of a sensor to use the temperature of the room instead.
+    """
+
+    # A half degree is announced as two whole ones, up to 0.7 s apart.
+    HALF_DEGREE_WINDOW_SECONDS = 2
+    # How long the panel gets to apply a command before it is asked for the result.
+    READ_BACK_DELAY_SECONDS = 5
+    # Delay between zones, so that polling doesn't send everything at once.
+    STAGGER_SECONDS = 0.2
+
+    mode = None  # presets are not supported
+    valve_status = None  # the panel doesn't report valves
+
+    def __init__(self, buspro, device_address, zone, name="", sensor_address=None):
+        super().__init__(buspro, device_address, name)
+        self._zone = zone
+        # (subnet, device), channel
+        self._temperature_source = sensor_address or (device_address, zone)
+        self._is_on = None
+        self._heating_mode = None
+        self._target_temperature = None
+        self._current_temperature = None
+        # Setting -> (value, time) as last announced by the panel
+        self._announced = {}
+        self._read_back_task = None
+
+        self.register_telegram_received_cb(self._telegram_received_cb)
+        if self._temperature_source[0] != device_address:
+            buspro.register_telegram_received_device_cb(
+                self._telegram_received_cb, self._temperature_source[0])
+        buspro.create_task(self._read_initial_status())
+
+    def _telegram_received_cb(self, telegram):
+        code = telegram.operate_code
+        # Callbacks also get telegrams that others send to the panel, such as
+        # the answers of room sensors. Those are not about this zone.
+        from_panel = telegram.source_address == self._device_address
+        to_panel = telegram.target_address == self._device_address
+
+        if code in (OperateCode.ControlPanelACResponse, OperateCode.ReadPanelACResponse) and from_panel:
+            self._handle_setting(telegram.payload, code == OperateCode.ControlPanelACResponse)
+        elif code == OperateCode.ControlPanelAC and to_panel:
+            self._handle_command(telegram.payload)
+        elif code in (
+            OperateCode.ReadFloorHeatingTemperatureLegacyResponse,
+            OperateCode.BroadcastTemperatureResponse,
+        ) and telegram.source_address == self._temperature_source[0]:
+            self._handle_temperature(telegram.payload)
+
+    def _is_this_zone(self, payload):
+        if len(payload) < 2:
+            return False
+        # Panels with a single zone leave it out.
+        return (payload[2] if len(payload) > 2 else 1) == self._zone
+
+    def _handle_setting(self, payload, announced):
+        if not self._is_this_zone(payload):
+            return
+        setting, value = payload[:2]
+        if announced:
+            self._announced[setting] = (value, time.monotonic())
+
+        if setting == PanelSetting.HEATING_POWER.value:
+            self._is_on = value == 1
+        elif setting == PanelSetting.HEATING_MODE.value:
+            self._heating_mode = value
+        elif setting == PanelSetting.HEATING_SETPOINT.value and not announced:
+            # Reads round a half degree down. Keep the half if we know about it.
+            if self._target_temperature != value + 0.5:
+                self._target_temperature = value
+        elif setting in (PanelSetting.HEATING_SETPOINT.value, PanelSetting.AC_HEAT_SETPOINT.value):
+            self._handle_announced_setpoint()
+        else:
+            return
+        self._call_device_updated()
+
+    def _handle_announced_setpoint(self):
+        """Combine the two values the panel announces when its setpoint changes.
+
+        HEATING_SETPOINT is rounded up and AC_HEAT_SETPOINT is rounded down, so
+        they differ by one for a half degree. They arrive in either order.
+        """
+        oldest = time.monotonic() - self.HALF_DEGREE_WINDOW_SECONDS
+        upper, upper_time = self._announced.get(PanelSetting.HEATING_SETPOINT.value, (None, oldest - 1))
+        lower, lower_time = self._announced.get(PanelSetting.AC_HEAT_SETPOINT.value, (None, oldest - 1))
+        if upper_time < oldest:
+            # Only the second value so far. The gateway sometimes drops a
+            # telegram, so ask for the setpoint in case the first one is lost.
+            self._schedule_read_back()
+            return
+        is_half = lower_time >= oldest and upper - lower == 1
+        self._target_temperature = upper - 0.5 if is_half else upper
+
+    def _handle_command(self, payload):
+        """Follow commands from other controllers, as the panel doesn't announce the result."""
+        if not self._is_this_zone(payload):
+            return
+        setting, value = payload[:2]
+        if setting == PanelSetting.HEATING_POWER.value:
+            self._is_on = value == 1
+        elif setting == PanelSetting.HEATING_SETPOINT.value:
+            self._target_temperature = value
+        else:
+            return
+        self._call_device_updated()
+        self._schedule_read_back()
+
+    def _handle_temperature(self, payload):
+        if len(payload) < 2 or payload[0] != self._temperature_source[1]:
+            return
+        # The sign is in the highest bit.
+        temperature = -(payload[1] & 0x7F) if payload[1] & 0x80 else payload[1]
+        if len(payload) >= 6:
+            # Some devices add the same temperature as a float.
+            precise = struct.unpack('<f', bytes(payload[2:6]))[0]
+            if abs(precise - temperature) <= 1:
+                temperature = round(precise, 1)
+        self._current_temperature = temperature
+        self._call_device_updated()
+
+    async def _read_initial_status(self):
+        await asyncio.sleep(5)
+        await self.read_status()
+
+    async def read_status(self):
+        await asyncio.sleep((self._zone - 1) * self.STAGGER_SECONDS)
+        await self._read_settings()
+        rt = _ReadFloorHeatingTemperatureLegacy(self._buspro)
+        (rt.subnet_id, rt.device_id), rt.channel = self._temperature_source
+        await rt.send()
+
+    async def _read_settings(self, skip_if_recent=True):
+        for setting in (PanelSetting.HEATING_POWER, PanelSetting.HEATING_SETPOINT):
+            rp = _ReadPanelAC(self._buspro)
+            rp.subnet_id, rp.device_id = self._device_address
+            rp.command = setting.value
+            rp.zone = self._zone
+            await rp.send(skip_if_recent)
+
+    async def control_status(self, status=None, target_temperature=None):
+        """Change only what is given. The panel takes whole degrees."""
+        if status is not None:
+            self._is_on = status
+            await self._send_setting(PanelSetting.HEATING_POWER, 1 if status else 0)
+        if target_temperature is not None:
+            target = self._to_whole_degrees(target_temperature)
+            self._target_temperature = target
+            await self._send_setting(PanelSetting.HEATING_SETPOINT, target)
+        self._call_device_updated()
+        self._schedule_read_back()
+
+    def _to_whole_degrees(self, temperature):
+        """Round to a whole degree, and halves towards the current setpoint.
+
+        One step up from 27.5 is then 28, and one step down is 27.
+        """
+        current = self._target_temperature
+        if temperature % 1 == 0.5 and current is not None and temperature > current:
+            return math.floor(temperature)
+        return math.floor(temperature + 0.5)
+
+    async def _send_setting(self, setting, value):
+        cp = _ControlPanelAC(self._buspro)
+        cp.subnet_id, cp.device_id = self._device_address
+        cp.command = setting.value
+        cp.mode = value
+        cp.zone = self._zone
+        await cp.send()
+
+    def _schedule_read_back(self):
+        """Ask the panel what it ended up with, in case a command was lost."""
+        if self._read_back_task is not None:
+            self._read_back_task.cancel()
+        self._read_back_task = self._buspro.create_task(self._read_back())
+
+    async def _read_back(self):
+        await asyncio.sleep(self.READ_BACK_DELAY_SECONDS)
+        await self._read_settings(skip_if_recent=False)
+
+    @property
+    def is_on(self):
+        """Return whether the zone is on, or None if that is unknown."""
+        return self._is_on
+
+    @property
+    def heating_mode(self):
+        """Return whether the zone heats or cools, as a PanelHeatingMode value."""
+        return self._heating_mode
+
+    @property
+    def temperature(self):
+        return self._current_temperature
+
+    @property
+    def target_temperature(self):
+        return self._target_temperature
+
+    @property
+    def device_identifier(self):
+        return f"{self._device_address}-{self._zone}-panel_heating"
+
+
+class DlpHeating(Device):
+    """The built-in floor heating thermostat of a DLP panel.
+
+    It only accepts all settings at once, so a change first reads the current
+    settings and is sent when those arrive.
+    """
+
+    # A change that waited longer than this is dropped instead of sent late.
+    PENDING_TIMEOUT_SECONDS = 10
+
+    _FIELDS = (
+        'temperature_type', 'status', 'mode',
+        'normal_temperature', 'day_temperature', 'night_temperature', 'away_temperature',
+    )
+    _TEMPERATURE_FIELD = {
+        TemperatureMode.Normal.value: 'normal_temperature',
+        TemperatureMode.Day.value: 'day_temperature',
+        TemperatureMode.Night.value: 'night_temperature',
+        TemperatureMode.Away.value: 'away_temperature',
+    }
+
+    valve_status = None  # not reported
+
+    def __init__(self, buspro, device_address, name=""):
+        super().__init__(buspro, device_address, name)
+        self._settings = {}
+        self._current_temperature = None
+        self._pending = {}
+        self._pending_time = 0
+
+        self.register_telegram_received_cb(self._telegram_received_cb)
+        buspro.create_task(self._read_initial_status())
+
+    def _telegram_received_cb(self, telegram):
+        if telegram.source_address != self._device_address:
+            return
+        payload = telegram.payload
+
+        if telegram.operate_code == OperateCode.ReadFloorHeatingStatusResponse and len(payload) >= 8:
+            self._current_temperature = payload[1]
+            self._settings = dict(zip(self._FIELDS, [payload[0]] + payload[2:8]))
+            self._send_pending()
+        elif telegram.operate_code == OperateCode.ControlFloorHeatingStatusResponse and len(payload) >= 8:
+            # payload[0] tells whether the change succeeded
+            self._settings = dict(zip(self._FIELDS, payload[1:8]))
+        elif telegram.operate_code == OperateCode.BroadcastTemperatureResponse and len(payload) >= 2:
+            self._current_temperature = payload[1]
+        else:
+            return
+        self._call_device_updated()
+
+    async def _read_initial_status(self):
+        await asyncio.sleep(5)
+        await self.read_status()
+
+    async def read_status(self, skip_if_recent=True):
+        rfhs = _ReadFloorHeatingStatus(self._buspro)
+        rfhs.subnet_id, rfhs.device_id = self._device_address
+        await rfhs.send(skip_if_recent)
+
+    async def control_status(self, status=None, mode=None, target_temperature=None):
+        """Change only what is given. The temperature is that of the active mode."""
+        if time.monotonic() - self._pending_time > self.PENDING_TIMEOUT_SECONDS:
+            self._pending = {}
+        if status is not None:
+            self._pending['status'] = 1 if status else 0
+        if mode is not None:
+            self._pending['mode'] = mode
+        if target_temperature is not None:
+            self._pending['target_temperature'] = int(target_temperature)
+        self._pending_time = time.monotonic()
+        await self.read_status(skip_if_recent=False)
+
+    def _send_pending(self):
+        pending, self._pending = self._pending, {}
+        if not pending or time.monotonic() - self._pending_time > self.PENDING_TIMEOUT_SECONDS:
+            return
+        target_temperature = pending.pop('target_temperature', None)
+        self._settings.update(pending)
+        if target_temperature is not None:
+            self._settings[self._active_temperature_field] = target_temperature
+
+        cfhs = _ControlFloorHeatingStatus(self._buspro)
+        cfhs.subnet_id, cfhs.device_id = self._device_address
+        for field, value in self._settings.items():
+            setattr(cfhs, field, value)
+        self._buspro.create_task(cfhs.send())
+
+    @property
+    def _active_temperature_field(self):
+        # The timer mode has no temperature of its own.
+        return self._TEMPERATURE_FIELD.get(self.mode, 'normal_temperature')
+
+    @property
+    def is_on(self):
+        """Return whether the heating is on, or None if that is unknown."""
+        status = self._settings.get('status')
+        return None if status is None else status == 1
+
+    @property
+    def mode(self):
+        return self._settings.get('mode')
+
+    @property
+    def temperature(self):
+        return self._current_temperature
+
+    @property
+    def target_temperature(self):
+        return self._settings.get(self._active_temperature_field)
+
+    @property
+    def device_identifier(self):
+        return f"{self._device_address}-dlp_heating"

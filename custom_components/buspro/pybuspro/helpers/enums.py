@@ -71,6 +71,23 @@ class TemperatureMode(Enum):
     Timer = 5
 
 
+# The settings of a control panel, as used by ControlPanelAC and ReadPanelAC.
+# Panels with several zones (or AC units) add the zone number after the value.
+class PanelSetting(Enum):
+    AC_POWER = 3
+    AC_COOL_SETPOINT = 4
+    AC_HEAT_SETPOINT = 7
+    HEATING_POWER = 20
+    HEATING_SETPOINT = 25
+    HEATING_MODE = 31
+
+
+class PanelHeatingMode(Enum):
+    Heat = 0
+    Cool = 1
+    Auto = 2
+
+
 class OperateCode(Enum):
     NotSet = b'\x00'
 

@@ -84,10 +84,15 @@ class _Control:
         elif type(control) == _ReadPanelAC:
             operate_code = OperateCode.ReadPanelAC
             payload = [control.command]
+            if control.zone is not None:
+                # The maintenance app repeats the zone in reads, so do the same.
+                payload += [control.zone, control.zone]
 
         elif type(control) == _ControlPanelAC:
             operate_code = OperateCode.ControlPanelAC
             payload = [control.command, control.mode]
+            if control.zone is not None:
+                payload.append(control.zone)
 
         elif type(control) == _ReadFloorHeatingStatusNew:
             operate_code = OperateCode.ReadFloorHeatingStatusNew
@@ -130,7 +135,12 @@ class _Control:
     def telegram(self):
         return self.build_telegram_from_control(self)
 
-    async def send(self):
+    async def send(self, skip_if_recent=True):
+        """Send the telegram.
+
+        Identical queries within 4 seconds are skipped. Use skip_if_recent=False
+        when the answer has to be newer than that.
+        """
         telegram = self.telegram
         if telegram is None:
             return
@@ -155,7 +165,7 @@ class _Control:
             now = time.time()
             key = (telegram.target_address, telegram.operate_code, tuple(telegram.payload or []))
             last_sent = _last_queries.get(key, 0)
-            if now - last_sent < 4.0:
+            if skip_if_recent and now - last_sent < 4.0:
                 _LOGGER.debug(
                     f"DEDUPLICATOR: Skipping duplicate query {telegram.operate_code} to "
                     f"{telegram.target_address} (payload={telegram.payload}). Last sent {now - last_sent:.2f}s ago."
@@ -253,7 +263,7 @@ class _ReadPanelAC(_Control):
     def __init__(self, buspro):
         super().__init__(buspro)
         self.command = None
-        # no more properties
+        self.zone = None  # only for panels with several zones
 
 class _ControlFloorHeatingStatus(_Control):
     def __init__(self, buspro):
@@ -273,6 +283,7 @@ class _ControlPanelAC(_Control):
 
         self.command = None
         self.mode = None
+        self.zone = None  # only for panels with several zones
 
 class _ReadDryContactStatus(_Control):
     def __init__(self, buspro):

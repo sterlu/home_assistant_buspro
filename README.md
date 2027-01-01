@@ -14,7 +14,9 @@ The **HDL Buspro** custom integration allows you to control and monitor your HDL
 - **Cover Platform**: Curtain and blind support, with optional time-based positioning.
 - **Climate Platform**:
   - **AC Control**: Control Air Conditioning units via DLP panel commands.
+  - **Panel Heating**: Floor and wall heating zones of a control panel that handles several rooms.
   - **Floor Heating**: Modern support for HDL Floor Heating modules (e.g., `HDL-MFH06.432`) utilizing both legacy and float-based protocols.
+  - **DLP Heating**: The built-in floor heating thermostat of DLP panels.
 - **Sensors**: Temperature and illuminance (lux) readings from HDL sensors, with automatic temperature offset correction.
 - **Binary Sensors**: Motion detection and Dry Contacts (e.g., `sb-dry-4z`) with automatic query type detection.
 
@@ -97,7 +99,14 @@ cover:
 
 ### Climate Platform
 
-Supports both **Air Conditioners** (using DLP panels) and **Floor Heating** controllers.
+HDL has several ways to control climate, and a device only understands its own. Choose the `type` by the device that decides when to heat or cool:
+
+| `type` | Device | `address` | HDL messages |
+|---|---|---|---|
+| `ac` (default) | AC on a control panel | `subnet.device` of the panel | `E3D8`–`E3DB`, without a zone |
+| `panel_heating` | Heating zone on a control panel with several zones | `subnet.device.zone` of the panel | `E3D8`–`E3DB`, with a zone |
+| `floor_heating` | Floor heating module | `subnet.device.channel` of the module | `1C5C`–`1C5F` |
+| `dlp_heating` | Floor heating thermostat in a DLP panel | `subnet.device` of the panel | `1944`–`1947` |
 
 ```yaml
 climate:
@@ -121,10 +130,32 @@ climate:
           - home
           - sleep
           - away
+
+      # Heating zone 2 of a control panel
+      - address: "1.30.2"
+        name: "Bedroom Heating"
+        type: panel_heating
+        sensor_address: "1.50"
+        relay_address: "1.10.4"
+
+      # Floor heating thermostat in a DLP panel
+      - address: "1.31"
+        name: "Hallway Heating"
+        type: dlp_heating
 ```
-* **type** *(string) (Optional)*: Either `ac` or `floor_heating`. Defaults to `ac`.
-* **channel** *(int) (Optional)*: The channel on the floor heating module (1–6). Required for `floor_heating`.
-* **preset_modes** *(list) (Optional)*: Supported presets like `home` (Day), `sleep` (Night), `away` (Away).
+* **type** *(string) (Optional)*: See the table above. Defaults to `ac`.
+* **channel** *(int) (Optional)*: The zone or channel, if it is not part of `address`. `floor_heating` uses channel 1 if neither is given; `panel_heating` requires one of them.
+* **relay_address** *(string) (Optional)*: The relay channel (`subnet.device.channel`) that opens the valve. Used to show whether the device is heating (or cooling) right now or idle.
+* **sensor_address** *(string) (Optional)*: Only for `panel_heating`: the temperature sensor of the room. Without it, the temperature measured by the panel itself is shown.
+* **min_temp**, **max_temp** *(float) (Optional)*: The range that can be set. Defaults to 18–30 for `panel_heating` and to Home Assistant's own range for the others.
+* **preset_modes** *(list) (Optional)*: Supported presets like `home` (Day), `sleep` (Night), `away` (Away). Not supported by `panel_heating`.
+
+Put addresses in quotes: without them, YAML reads `1.10` as the number 1.1.
+
+Notes on `panel_heating`:
+* It sets whole degrees. Half degrees set on the panel are shown, but only if Home Assistant was running when they were set.
+* It shows `cool` instead of `heat` while the panel reports that the zone is cooling. This has not been tested on a real system in cooling season.
+* Changes made on the panel show up at once. Changes made by other controllers can take until the next poll, every 2 minutes by default. Set `scan_interval` on the platform to change that.
 
 ---
 
