@@ -1,8 +1,9 @@
 import asyncio
+import struct
 
 # from ..helpers.generics import Generics
 from .control import _ReadSensorStatus, _ReadStatusOfUniversalSwitch, _ReadStatusOfChannels, _ReadFloorHeatingStatus, \
-    _ReadDryContactStatus, _ReadSensorsInOneStatus, _ReadMotionSensorStatus
+    _ReadDryContactStatus, _ReadSensorsInOneStatus, _ReadMotionSensorStatus, _ReadFloorHeatingTemperatureLegacy
 from .device import Device
 from ..helpers.enums import *
 
@@ -41,6 +42,10 @@ class Sensor(Device):
         self._call_read_current_status_of_sensor(run_from_init=True)
 
     def _telegram_received_cb(self, telegram):
+        if self._device == "panel":
+            self._handle_panel_telegram(telegram)
+            return
+
         if telegram.operate_code == OperateCode.ReadSensorStatusResponse:
             success_or_fail = telegram.payload[0]
             self._current_temperature = telegram.payload[1]
@@ -155,8 +160,34 @@ class Sensor(Device):
             return
         self._call_device_updated()
 
+    def _handle_panel_telegram(self, telegram):
+        """Handle the readings of the sensors inside a control panel."""
+        # Room sensors send their readings to the panel, so check who sent this.
+        if telegram.source_address != self._device_address:
+            return
+        payload = telegram.payload
+        if telegram.operate_code == OperateCode.ReadFloorHeatingTemperatureLegacyResponse and len(payload) >= 6:
+            # The same for every zone
+            temperature = struct.unpack('<f', bytes(payload[2:6]))[0]
+            if not -50 < temperature < 100:  # also rejects NaN
+                return
+            self._current_temperature = round(temperature, 1)
+        elif telegram.operate_code == OperateCode.ReadSensorsInOneStatusResponse and len(payload) >= 5:
+            if payload[4] > 100:
+                return
+            self._humidity = payload[4]
+        else:
+            return
+        self._call_device_updated()
+
     async def read_sensor_status(self):
         if self._listen_only:
+            return
+        if self._device == "panel":
+            rt = _ReadFloorHeatingTemperatureLegacy(self._buspro)
+            rt.subnet_id, rt.device_id = self._device_address
+            rt.channel = 1
+            await rt.send()
             return
         if self._universal_switch_number is not None:
             rsous = _ReadStatusOfUniversalSwitch(self._buspro)

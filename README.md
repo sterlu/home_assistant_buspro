@@ -174,11 +174,25 @@ sensor:
       - address: "1.50"
         name: "Bedroom Humidity"
         type: humidity
+
+      # The sensors inside a control panel
+      - address: "1.30"
+        name: "Living Room Temperature"
+        type: temperature
+        device: panel
+      - address: "1.30"
+        name: "Living Room Humidity"
+        type: humidity
+        device: panel
 ```
 * **type** *(string) (Required)*: Set to `temperature`, `humidity`, or `illuminance`.
-* **device** *(string) (Optional)*: Specify `8in1` or `12in1` to automatically subtract the `20` degree temperature offset used in raw HDL sensor status packets.
+* **device** *(string) (Optional)*: Specify `8in1` or `12in1` to automatically subtract the `20` degree temperature offset used in raw HDL sensor status packets. Specify `panel` for the temperature and humidity measured by a control panel itself.
 
-Humidity is only supported for sensors that broadcast it by themselves (with operate code `E44B`), about once a minute. After a restart, it is unavailable until the first broadcast.
+Humidity is never requested, only received, so after a restart it is unavailable until the first message arrives:
+* Room sensors have to broadcast it by themselves (with operate code `E44B`).
+* For a `panel`, another controller such as an MHRCU has to ask the panel for its sensor status (`1604`) regularly.
+
+The temperature of a `panel` is requested every 2 minutes. Set `scan_interval` (in seconds) on the sensor to change that.
 
 ---
 

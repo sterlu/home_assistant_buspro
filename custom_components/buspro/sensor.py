@@ -40,11 +40,22 @@ _LOGGER = logging.getLogger(__name__)
 
 HUMIDITY = SensorDeviceClass.HUMIDITY.value
 
+DEVICE_PANEL = "panel"
+# Panels only send their own temperature when asked.
+DEFAULT_PANEL_SCAN_INTERVAL = 120
+
 SENSOR_TYPES = {
     HUMIDITY,
     ILLUMINANCE,
     TEMPERATURE,
 }
+
+
+def _validate_device(device_config):
+    if device_config[CONF_DEVICE] == DEVICE_PANEL and device_config[CONF_TYPE] not in (TEMPERATURE, HUMIDITY):
+        raise vol.Invalid(f"device '{DEVICE_PANEL}' only supports the types {TEMPERATURE} and {HUMIDITY}")
+    return device_config
+
 
 PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend({
     vol.Required(CONF_DEVICES):
@@ -59,7 +70,7 @@ PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend({
                 vol.Optional(CONF_DEVICE, default=""): cv.string,
                 vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_CONF_SCAN_INTERVAL): cv.string,
                 vol.Optional(CONF_OFFSET, default=DEFAULT_CONF_OFFSET): cv.string,
-            })
+            }, _validate_device)
         ])
 })
 
@@ -94,6 +105,8 @@ async def async_setup_platform(hass, config, async_add_entites, discovery_info=N
         interval = 0
         if scan_interval is not None:
             interval = int(scan_interval)
+        if interval == 0 and device == DEVICE_PANEL and sensor_type == TEMPERATURE:
+            interval = DEFAULT_PANEL_SCAN_INTERVAL
             
         address2 = address.split('.')
         device_address = (int(address2[0]), int(address2[1]))
@@ -190,7 +203,7 @@ class BusproSensor(Entity):
         if self._temperature is None:
             return None
 
-        return self._temperature + self._offset
+        return round(self._temperature + self._offset, 2)
 
     @property
     def device_class(self):
