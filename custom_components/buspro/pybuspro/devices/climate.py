@@ -337,14 +337,18 @@ class PanelHeating(Device):
     The panel announces changes made on the panel itself, but not setpoints set
     by other controllers such as the maintenance app, so it has to be polled too.
 
-    The panel reports its own temperature for every zone. Pass the address and
-    channel of a sensor to use the temperature of the room instead.
+    The temperature is the one the panel shows for the zone. It can differ from
+    what the sensor in the room reports. Pass the address and channel of that
+    sensor to use its reading instead.
     """
 
     # A half degree is announced as two whole ones, up to 0.7 s apart.
     HALF_DEGREE_WINDOW_SECONDS = 2
     # How long the panel gets to apply a command before it is asked for the result.
     READ_BACK_DELAY_SECONDS = 5
+    # After this many unanswered reads of the zone temperature, settle for the
+    # thermometer inside the panel. That one is the same for every zone.
+    MAX_UNANSWERED_READS = 2
     # Delay between zones, so that polling doesn't send everything at once.
     STAGGER_SECONDS = 0.2
 
@@ -354,20 +358,21 @@ class PanelHeating(Device):
     def __init__(self, buspro, device_address, zone, name="", sensor_address=None):
         super().__init__(buspro, device_address, name)
         self._zone = zone
-        # (subnet, device), channel
-        self._temperature_source = sensor_address or (device_address, zone)
+        self._sensor_address = sensor_address  # ((subnet, device), channel) or None
         self._is_on = None
         self._heating_mode = None
         self._target_temperature = None
         self._current_temperature = None
+        self._has_zone_temperature = False
+        self._unanswered_reads = 0
         # Setting -> (value, time) as last announced by the panel
         self._announced = {}
         self._read_back_task = None
 
         self.register_telegram_received_cb(self._telegram_received_cb)
-        if self._temperature_source[0] != device_address:
+        if sensor_address is not None and sensor_address[0] != device_address:
             buspro.register_telegram_received_device_cb(
-                self._telegram_received_cb, self._temperature_source[0])
+                self._telegram_received_cb, sensor_address[0])
         buspro.create_task(self._read_initial_status())
 
     def _telegram_received_cb(self, telegram):
@@ -381,11 +386,13 @@ class PanelHeating(Device):
             self._handle_setting(telegram.payload, code == OperateCode.ControlPanelACResponse)
         elif code == OperateCode.ControlPanelAC and to_panel:
             self._handle_command(telegram.payload)
+        elif code == OperateCode.ReadFloorHeatingTemperatureNewResponse and from_panel:
+            self._handle_zone_temperature(telegram.payload)
         elif code in (
             OperateCode.ReadFloorHeatingTemperatureLegacyResponse,
             OperateCode.BroadcastTemperatureResponse,
-        ) and telegram.source_address == self._temperature_source[0]:
-            self._handle_temperature(telegram.payload)
+        ):
+            self._handle_measured_temperature(telegram)
 
     def _is_this_zone(self, payload):
         if len(payload) < 2:
@@ -445,9 +452,26 @@ class PanelHeating(Device):
         self._call_device_updated()
         self._schedule_read_back()
 
-    def _handle_temperature(self, payload):
-        if len(payload) < 2 or payload[0] != self._temperature_source[1]:
+    def _handle_zone_temperature(self, payload):
+        """Handle the temperature the panel shows for a zone."""
+        if self._sensor_address is not None or len(payload) < 5 or payload[0] != self._zone:
             return
+        temperature = struct.unpack('<f', bytes(payload[1:5]))[0]
+        if not -50 < temperature < 100:  # also rejects NaN
+            return
+        self._has_zone_temperature = True
+        self._current_temperature = round(temperature, 1)
+        self._call_device_updated()
+
+    def _handle_measured_temperature(self, telegram):
+        """Handle the reading of a room sensor or of the thermometer inside the panel."""
+        address, channel = self._sensor_address or (self._device_address, self._zone)
+        payload = telegram.payload
+        if telegram.source_address != address or len(payload) < 2 or payload[0] != channel:
+            return
+        if self._sensor_address is None and (
+                self._has_zone_temperature or self._unanswered_reads <= self.MAX_UNANSWERED_READS):
+            return  # the temperature of the zone is better, or may still arrive
         # The sign is in the highest bit.
         temperature = -(payload[1] & 0x7F) if payload[1] & 0x80 else payload[1]
         if len(payload) >= 6:
@@ -465,8 +489,21 @@ class PanelHeating(Device):
     async def read_status(self):
         await asyncio.sleep((self._zone - 1) * self.STAGGER_SECONDS)
         await self._read_settings()
-        rt = _ReadFloorHeatingTemperatureLegacy(self._buspro)
-        (rt.subnet_id, rt.device_id), rt.channel = self._temperature_source
+        if self._sensor_address is not None:
+            await self._read_temperature(_ReadFloorHeatingTemperatureLegacy, *self._sensor_address)
+            return
+        await self._read_temperature(
+            _ReadFloorHeatingTemperatureNew, self._device_address, self._zone)
+        if not self._has_zone_temperature:
+            self._unanswered_reads += 1
+            if self._unanswered_reads > self.MAX_UNANSWERED_READS:
+                await self._read_temperature(
+                    _ReadFloorHeatingTemperatureLegacy, self._device_address, self._zone)
+
+    async def _read_temperature(self, control_class, address, channel):
+        rt = control_class(self._buspro)
+        rt.subnet_id, rt.device_id = address
+        rt.channel = channel
         await rt.send()
 
     async def _read_settings(self, skip_if_recent=True):

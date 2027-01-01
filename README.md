@@ -135,7 +135,6 @@ climate:
       - address: "1.30.2"
         name: "Bedroom Heating"
         type: panel_heating
-        sensor_address: "1.50"
         relay_address: "1.10.4"
 
       # Floor heating thermostat in a DLP panel
@@ -146,16 +145,17 @@ climate:
 * **type** *(string) (Optional)*: See the table above. Defaults to `ac`.
 * **channel** *(int) (Optional)*: The zone or channel, if it is not part of `address`. `floor_heating` uses channel 1 if neither is given; `panel_heating` requires one of them.
 * **relay_address** *(string) (Optional)*: The relay channel (`subnet.device.channel`) that opens the valve. Used to show whether the device is heating (or cooling) right now or idle.
-* **sensor_address** *(string) (Optional)*: Only for `panel_heating`: the temperature sensor of the room. Without it, the temperature measured by the panel itself is shown.
+* **sensor_address** *(string) (Optional)*: Only for `panel_heating`: a temperature sensor whose reading to show. Normally not needed: without it, the temperature that the panel shows for the zone is used, which can differ slightly from the sensor's own reading.
 * **min_temp**, **max_temp** *(float) (Optional)*: The range that can be set. Defaults to 18–30 for `panel_heating` and to Home Assistant's own range for the others.
 * **preset_modes** *(list) (Optional)*: Supported presets like `home` (Day), `sleep` (Night), `away` (Away). Not supported by `panel_heating`.
 
 Put addresses in quotes: without them, YAML reads `1.10` as the number 1.1.
 
 Notes on `panel_heating`:
+* If the panel doesn't answer requests for the temperature of a zone, the thermometer inside the panel is used. That one is the same for every zone, so set `sensor_address` in that case.
 * It sets whole degrees. Half degrees set on the panel are shown, but only if Home Assistant was running when they were set.
 * It shows `cool` instead of `heat` while the panel reports that the zone is cooling. This has not been tested on a real system in cooling season.
-* Changes made on the panel show up at once. Changes made by other controllers can take until the next poll, every 2 minutes by default. Set `scan_interval` on the platform to change that.
+* Changes made on the panel show up at once. Changes made by other controllers, and temperatures, can take until the next poll, every 2 minutes by default. Set `scan_interval` on the platform to change that.
 
 ---
 
