@@ -388,6 +388,13 @@ class BusproFloorHeating(BusproClimateBase):
     _on_mode = HVACMode.HEAT
     _on_action = HVACAction.HEATING
 
+    async def async_update(self):
+        """Ask for the current status. The answers arrive through the callbacks."""
+        await self._device.read_status()
+        if self._relay is not None:
+            # Relays announce changes, but a telegram can get lost.
+            await self._relay.read_sensor_status()
+
     @property
     def _is_active(self):
         """Return whether heat is flowing right now, or None if that is unknown."""
@@ -447,10 +454,6 @@ class BusproDlpHeating(BusproFloorHeating):
 
     _attr_should_poll = True
 
-    async def async_update(self):
-        """Ask for the current status. The answer arrives through the callbacks."""
-        await self._device.read_status()
-
 
 # noinspection PyAbstractClass
 class BusproPanelHeating(BusproFloorHeating):
@@ -464,10 +467,6 @@ class BusproPanelHeating(BusproFloorHeating):
         ClimateEntityFeature.TURN_OFF |
         ClimateEntityFeature.TURN_ON
     )
-
-    async def async_update(self):
-        """Ask for the current status. The answer arrives through the callbacks."""
-        await self._device.read_status()
 
     @property
     def _on_mode(self):
