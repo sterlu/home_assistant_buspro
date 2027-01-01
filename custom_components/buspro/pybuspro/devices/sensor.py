@@ -8,8 +8,12 @@ from ..helpers.enums import *
 
 
 class Sensor(Device):
+    # What a BroadcastSensorValue telegram contains, given by its second byte
+    VALUE_HUMIDITY = 3  # in tenths of a percent
+    VALUE_BRIGHTNESS = 4  # in lux
+
     def __init__(self, buspro, device_address, universal_switch_number=None, channel_number=None, device=None,
-                 switch_number=None, name="", delay_read_current_state_seconds=0):
+                 switch_number=None, name="", delay_read_current_state_seconds=0, listen_only=False):
         super().__init__(buspro, device_address, name)
 
         self._buspro = buspro
@@ -19,9 +23,12 @@ class Sensor(Device):
         self._name = name
         self._device = device
         self._switch_number = switch_number
+        # For values that the device broadcasts by itself and that can't be requested
+        self._listen_only = listen_only
         
         self._current_temperature = None
         self._brightness = None
+        self._humidity = None
         self._motion_sensor = None
         self._sonic = None
         self._dry_contact_1_status = None
@@ -93,6 +100,9 @@ class Sensor(Device):
             self._current_temperature = telegram.payload[1]
             self._call_device_updated()
 
+        elif telegram.operate_code == OperateCode.BroadcastSensorValue:
+            self._handle_sensor_value(telegram)
+
         elif telegram.operate_code == OperateCode.ReadStatusOfUniversalSwitchResponse:
             switch_number = telegram.payload[0]
             universal_switch_status = telegram.payload[1]
@@ -131,7 +141,23 @@ class Sensor(Device):
                 self._switch_status = telegram.payload[2]
                 self._call_device_updated()
 
+    def _handle_sensor_value(self, telegram):
+        """Handle a single value. The last two bytes contain it, high byte first."""
+        payload = telegram.payload
+        if telegram.source_address != self._device_address or len(payload) < 5:
+            return
+        value = (payload[-2] << 8) | payload[-1]
+        if payload[1] == self.VALUE_HUMIDITY and value <= 1000:
+            self._humidity = value / 10
+        elif payload[1] == self.VALUE_BRIGHTNESS:
+            self._brightness = value
+        else:
+            return
+        self._call_device_updated()
+
     async def read_sensor_status(self):
+        if self._listen_only:
+            return
         if self._universal_switch_number is not None:
             rsous = _ReadStatusOfUniversalSwitch(self._buspro)
             rsous.subnet_id, rsous.device_id = self._device_address
@@ -181,6 +207,11 @@ class Sensor(Device):
     def brightness(self):
         """Return the illuminance, or None if no reading has been received yet."""
         return self._brightness
+
+    @property
+    def humidity(self):
+        """Return the relative humidity in percent, or None if no reading has been received yet."""
+        return self._humidity
 
     @property
     def movement(self):

@@ -10,7 +10,7 @@ from datetime import timedelta
 
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
-from homeassistant.components.sensor import PLATFORM_SCHEMA
+from homeassistant.components.sensor import PLATFORM_SCHEMA, SensorDeviceClass
 from homeassistant.const import (
     CONF_NAME, 
     CONF_DEVICES, 
@@ -21,6 +21,7 @@ from homeassistant.const import (
     TEMPERATURE, 
     CONF_DEVICE_CLASS, 
     CONF_SCAN_INTERVAL,
+    PERCENTAGE,
 )
 from homeassistant.core import callback
 from homeassistant.helpers.entity import Entity
@@ -37,7 +38,10 @@ CONF_OFFSET = "offset"
 
 _LOGGER = logging.getLogger(__name__)
 
+HUMIDITY = SensorDeviceClass.HUMIDITY.value
+
 SENSOR_TYPES = {
+    HUMIDITY,
     ILLUMINANCE,
     TEMPERATURE,
 }
@@ -97,7 +101,7 @@ async def async_setup_platform(hass, config, async_add_entites, discovery_info=N
         _LOGGER.debug("Adding sensor '{}' with address {}, sensor type '{}'".format(
             name, device_address, sensor_type))
 
-        sensor = Sensor(hdl, device_address, device=device, name=name)
+        sensor = Sensor(hdl, device_address, device=device, name=name, listen_only=sensor_type == HUMIDITY)
 
         devices.append(BusproSensor(hass, sensor, sensor_type, interval, offset))
 
@@ -118,6 +122,7 @@ class BusproSensor(Entity):
         self._offset = offset
         self._temperature = None
         self._brightness = None
+        self._humidity = None
         self._scan_interval = scan_interval
 
     @callback
@@ -130,6 +135,7 @@ class BusproSensor(Entity):
             if self._hass is not None:
                 self._temperature = self._device.temperature
                 self._brightness = self._device.brightness
+                self._humidity = self._device.humidity
                 self.async_write_ha_state()
 
         self._device.register_device_updated_cb(after_update_callback)
@@ -164,6 +170,9 @@ class BusproSensor(Entity):
         if self._sensor_type == ILLUMINANCE:
             return connected and self._brightness is not None
 
+        if self._sensor_type == HUMIDITY:
+            return connected and self._humidity is not None
+
     @property
     def state(self):
         """Return the state of the sensor."""
@@ -172,6 +181,9 @@ class BusproSensor(Entity):
 
         if self._sensor_type == ILLUMINANCE:
             return self._brightness
+
+        if self._sensor_type == HUMIDITY:
+            return self._humidity
 
     @property
     def _current_temperature(self):
@@ -187,6 +199,8 @@ class BusproSensor(Entity):
             return "temperature"
         if self._sensor_type == ILLUMINANCE:
             return "illuminance"
+        if self._sensor_type == HUMIDITY:
+            return HUMIDITY
         return None
 
     @property
@@ -196,6 +210,8 @@ class BusproSensor(Entity):
             return "°C"
         if self._sensor_type == ILLUMINANCE:
             return "lux"
+        if self._sensor_type == HUMIDITY:
+            return PERCENTAGE
         return ""
 
     @property

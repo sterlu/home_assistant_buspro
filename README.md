@@ -17,7 +17,7 @@ The **HDL Buspro** custom integration allows you to control and monitor your HDL
   - **Panel Heating**: Floor and wall heating zones of a control panel that handles several rooms.
   - **Floor Heating**: Modern support for HDL Floor Heating modules (e.g., `HDL-MFH06.432`) utilizing both legacy and float-based protocols.
   - **DLP Heating**: The built-in floor heating thermostat of DLP panels.
-- **Sensors**: Temperature and illuminance (lux) readings from HDL sensors, with automatic temperature offset correction.
+- **Sensors**: Temperature, humidity and illuminance (lux) readings from HDL sensors, with automatic temperature offset correction.
 - **Binary Sensors**: Motion detection and Dry Contacts (e.g., `sb-dry-4z`) with automatic query type detection.
 
 ---
@@ -171,8 +171,14 @@ sensor:
       - address: 1.73
         name: "Living Room Lux"
         type: illuminance
+      - address: "1.50"
+        name: "Bedroom Humidity"
+        type: humidity
 ```
+* **type** *(string) (Required)*: Set to `temperature`, `humidity`, or `illuminance`.
 * **device** *(string) (Optional)*: Specify `8in1` or `12in1` to automatically subtract the `20` degree temperature offset used in raw HDL sensor status packets.
+
+Humidity is only supported for sensors that broadcast it by themselves (with operate code `E44B`), about once a minute. After a restart, it is unavailable until the first broadcast.
 
 ---
 
